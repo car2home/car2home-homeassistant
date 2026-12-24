@@ -3,7 +3,8 @@
 Three endpoints:
   - POST /api/car2home/v1/pair    (ephemeral, auth via one-shot code)
   - GET  /api/car2home/v1/ws      (persistent bidirectional telemetry)
-  - POST /api/car2home/v1/ingest  (stateless fallback for debug / scripts)
+  - POST /api/car2home/v1/ingest  (stateless fallback; also takes the events the
+    app kept while it could not reach Home Assistant, one or a batch)
 
 The pair view works WITHOUT HA auth while a pairing code is active; all others
 require a token minted during pairing.
@@ -223,6 +224,70 @@ def _resolve_token(
     return match, match_client
 
 
+# The last event ids fired per config entry, under this key of hass.data[DOMAIN]:
+# outside the coordinator, so a reload of the entry keeps them, and one memory
+# for both entrances. In memory only: a Home Assistant restart starts it empty.
+_EVENT_IDS_KEY = "_event_ids"
+_EVENT_IDS_KEPT = 500
+
+# How many events of a request were read, on its answer. The app forgets its
+# events only with this header: a login page of a proxy or of a public Wi-Fi
+# also answers 200. A header, because the iPhone sends with the app closed and
+# keeps no body of the answer.
+EVENTS_READ_HEADER = "X-Car2Home-Events"
+
+
+def _seen_event(hass: HomeAssistant, entry_id: str, event_id: Any) -> bool:
+    """True when this event id already fired for this entry; records it otherwise."""
+    if not event_id:
+        return False
+    memory = hass.data.setdefault(DOMAIN, {}).setdefault(_EVENT_IDS_KEY, {})
+    seen: OrderedDict[str, None] = memory.setdefault(entry_id, OrderedDict())
+    key = str(event_id)
+    if key in seen:
+        seen.move_to_end(key)
+        return True
+    seen[key] = None
+    while len(seen) > _EVENT_IDS_KEPT:
+        seen.popitem(last=False)
+    return False
+
+
+def fire_event(
+    hass: HomeAssistant, coord: Car2HomeCoordinator, frame: dict[str, Any]
+) -> bool:
+    """Fire one app event on the HA event bus as ``car2home_{event_name}``.
+
+    Automations can use ``trigger: event, event_type: car2home_trip_ended`` (etc.)
+    and read the payload from ``trigger.event.data``. Both the WebSocket and the
+    HTTP entrance come here. Returns True when the event fired.
+    """
+    event_name = frame.get("event")
+    if not event_name:
+        return False
+    payload = frame.get("data")
+    data = dict(payload) if isinstance(payload, dict) else {}
+    # The app keeps every event until it sees it delivered and sends it again
+    # when it cannot tell (a connection that dropped before the confirmation, a
+    # request whose answer was lost): the same event_id fires once. An event
+    # without an id (an app from before the outbox) fires as before.
+    if _seen_event(hass, coord.entry.entry_id, data.get("event_id")):
+        return False
+    # Attach the vehicle identity so automations can filter by car. Resolve the
+    # event's target (car_id) against the target catalogue; fall back to legacy
+    # single-device entry fields.
+    target = str(frame.get("target") or data.get("car_id") or "")
+    target_ctx = (coord.entry.data.get(CONF_TARGETS) or {}).get(target) or {}
+    data.setdefault("vin", target_ctx.get("vin") or coord.entry.data.get(CONF_VIN))
+    data.setdefault(
+        "device_slug",
+        target_ctx.get("device_slug") or coord.entry.data.get(CONF_DEVICE_SLUG),
+    )
+    data.setdefault("timestamp_ms", frame.get("ts"))
+    hass.bus.async_fire(f"{DOMAIN}_{event_name}", data)
+    return True
+
+
 class Car2HomeWsView(HomeAssistantView):
     """Persistent WebSocket for telemetry. Auth via ?token= query param."""
 
@@ -232,7 +297,6 @@ class Car2HomeWsView(HomeAssistantView):
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
-        self._event_ids: dict[str, OrderedDict[str, None]] = {}
 
     async def get(self, request: web.Request) -> web.StreamResponse:
         token = request.query.get("token") or ""
@@ -316,31 +380,7 @@ class Car2HomeWsView(HomeAssistantView):
         elif ftype == FRAME_AVAILABILITY:
             coord.handle_availability(frame)
         elif ftype == FRAME_EVENT:
-            # Fire on the HA event bus as `car2home_{event_name}`. Automations can
-            # use `trigger: event, event_type: car2home_trip_ended` (etc.) and read
-            # the payload from trigger.event.data.
-            event_name = frame.get("event")
-            if event_name:
-                data = dict(frame.get("data") or {})
-                # The app keeps every event until it sees it delivered and sends it again after a connection that
-                # dropped before the confirmation: the same event_id fires once. An event without an id (an app from
-                # before the outbox) fires as before.
-                if self._seen_event(coord.entry.entry_id, data.get("event_id")):
-                    return
-                # Attach the vehicle identity so automations can filter by car.
-                # Resolve the event's target (car_id) against the target
-                # catalogue; fall back to legacy single-device entry fields.
-                target = str(frame.get("target") or data.get("car_id") or "")
-                target_ctx = (coord.entry.data.get(CONF_TARGETS) or {}).get(target) or {}
-                data.setdefault(
-                    "vin", target_ctx.get("vin") or coord.entry.data.get(CONF_VIN)
-                )
-                data.setdefault(
-                    "device_slug",
-                    target_ctx.get("device_slug") or coord.entry.data.get(CONF_DEVICE_SLUG),
-                )
-                data.setdefault("timestamp_ms", frame.get("ts"))
-                self._hass.bus.async_fire(f"{DOMAIN}_{event_name}", data)
+            fire_event(self._hass, coord, frame)
         elif ftype == FRAME_ACK:
             pass
         else:
@@ -354,27 +394,14 @@ class Car2HomeWsView(HomeAssistantView):
             )
 
 
-    # The last event ids fired per config entry. Kept in memory: a repeat comes only after a dropped connection, in
-    # the seconds that follow, never across a Home Assistant restart.
-    _EVENT_IDS_KEPT = 500
-
-    def _seen_event(self, entry_id: str, event_id: Any) -> bool:
-        """True when this event id already fired for this entry; records it otherwise."""
-        if not event_id:
-            return False
-        seen = self._event_ids.setdefault(entry_id, OrderedDict())
-        key = str(event_id)
-        if key in seen:
-            seen.move_to_end(key)
-            return True
-        seen[key] = None
-        while len(seen) > self._EVENT_IDS_KEPT:
-            seen.popitem(last=False)
-        return False
-
-
 class Car2HomeIngestView(HomeAssistantView):
-    """HTTP POST fallback: a single frame per request. Auth via Bearer token."""
+    """HTTP POST fallback: a single frame per request. Auth via Bearer token.
+
+    Events may also come as a batch, in the order they happened:
+    ``{"type": "event", "v": 2, "events": [{"event": ..., "ts": ..., "data": {...}}]}``.
+    The answer carries ``X-Car2Home-Events`` with how many were read; the app
+    forgets them only then.
+    """
 
     url = HTTP_INGEST_PATH
     name = "api:car2home:ingest"
@@ -406,6 +433,15 @@ class Car2HomeIngestView(HomeAssistantView):
             coord.handle_backfill(frame)
         elif ftype == FRAME_AVAILABILITY:
             coord.handle_availability(frame)
+        elif ftype == FRAME_EVENT:
+            batch = frame.get("events")
+            events = batch if isinstance(batch, list) else [frame]
+            for event in events:
+                if isinstance(event, dict):
+                    fire_event(self._hass, coord, event)
+            return web.json_response(
+                {"status": "ok"}, headers={EVENTS_READ_HEADER: str(len(events))}
+            )
         else:
             return web.json_response({"error": "unknown_type"}, status=400)
 

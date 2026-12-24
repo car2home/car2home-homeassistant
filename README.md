@@ -150,7 +150,7 @@ Beyond the live sensor stream, the integration fires semantic events on the Home
 - `timestamp_ms` and `occurred_at` (ISO 8601, UTC): when the event happened on the phone, never when it was sent;
 - `event_id`: the event's own id, the same on every attempt.
 
-**No event is lost when the phone is away.** The app keeps every event on the phone until Home Assistant confirms it read it, and sends the kept ones, in the order they happened, as soon as it connects again (kept up to 7 days, 500 events). An event that went out on a connection that dropped before the confirmation is sent again; the integration fires each `event_id` once. Values are always metric (km, km/h, litres, L/100 km), whatever unit the app shows.
+**No event is lost when the phone is away.** The app keeps every event on the phone until Home Assistant confirms it read it, and sends the kept ones, in the order they happened, as soon as it connects again (kept up to 7 days, 500 events). When the app stops at the end of a trip with events still kept, the phone sends them over HTTP once it has a network, without the app being opened; on an iPhone, iOS picks the moment. An event the app could not see confirmed is sent again; the integration fires each `event_id` once, whichever way it came. Values are always metric (km, km/h, litres, L/100 km), whatever unit the app shows.
 
 | Event | Fired when | Highlights |
 |---|---|---|
