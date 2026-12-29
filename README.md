@@ -156,10 +156,31 @@ Beyond the live sensor stream, the integration fires semantic events on the Home
 |---|---|---|
 | `car2home_trip_started` | A new trip begins | `trip_id`, `data_source` (`obd` or `gps`), `start_time`, `start_location` (geocoded). |
 | `car2home_trip_ended` | A trip is finalized and saved | distance, duration, avg/max speed and RPM, fuel, average consumption, CO₂, full `driving_metrics` block (hard acceleration/braking/cornering counts, speeding, idle time and idle fuel, fuel cut, high-RPM and high-speed time, night driving, phone usage), `safe_score`, `eco_score`, `end_location`. |
+| `car2home_trip_deleted` | You delete a trip in the app | `trip_id`, `car_id`, `start_time`, `end_time`. |
+| `car2home_trip_merged` | You merge trips into one | `source_trip_ids` (the trips it replaces) and, for the new trip, every field of `car2home_trip_ended` plus `start_location`. |
+| `car2home_trip_split` | You split a trip in two | `car_id`, `original_trip_id` and `trips`: the two parts in order, each with every field of `car2home_trip_ended` plus `start_location`. The first part keeps the original `trip_id`, with smaller figures; the second has a new one. |
+| `car2home_trip_added` | You register a trip by hand | Every field of `car2home_trip_ended` plus `start_location`. `data_source` is `manual`, and the places carry only the typed `address`. |
 | `car2home_parking_detected` | Right after the trip ends, at the last known GPS point | `parking_id`, `trip_id`, geocoded `location`, trip duration and distance. |
 | `car2home_dtc_found` | A DTC scan is completed and persisted | `mode` (`basic`, `advanced` or `professional`), counts, and full confirmed / pending / permanent lists with descriptions, symptoms, cause and solution. |
 | `car2home_harsh_event` | A hard brake, hard acceleration or sharp cornering is detected (3 s debounce) | `type`, `magnitude_g`, `speed_kmh`, `location`, `trip_id`. |
 | `car2home_ecu_online` / `car2home_ecu_offline` | The car starts or stops answering (ignition on or off, the adapter link dropped) | `device_name`, `elm_version`, `obd_protocol`, `latency_ms`, `reason`. |
+
+### Keeping your own table of trips
+
+The trip events are enough to keep a table of trips in step with the app, from the moment the app is paired. Use `trip_id` as the key:
+
+- `car2home_trip_ended` and `car2home_trip_added`: write the row.
+- `car2home_trip_deleted`: remove the row. Ignore a trip your table does not have: it may be older than the pairing.
+- `car2home_trip_merged`: remove the rows in `source_trip_ids` and write the new one.
+- `car2home_trip_split`: write both entries of `trips`; the first one replaces the row of `original_trip_id`.
+
+Good to know:
+
+- `car2home_trip_ended` is never sent again because of an edit.
+- A figure that does not exist is left out, as in `car2home_trip_ended`: the engine fields of a trip without an adapter, the scores of a typed trip.
+- `car2home_trip_started` may have no matching end: the app discards a trip that turns out too short.
+- Only the phone where the edit was made sends the event. An edit that reaches this phone from another one of the same account sends nothing.
+- With the app stopped, these events arrive on their own from version 0.1.30 of the integration. With an older version they wait for the next connection.
 
 ### Example automations
 
