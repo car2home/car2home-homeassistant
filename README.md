@@ -40,7 +40,7 @@ Unlike HTTP-polling integrations (Torque-style) or broker-based setups (MQTT), t
 - 🔁 **Survives restarts and outages**: data sensors use `RestoreSensor` and never flip to `unavailable`. Transport health is surfaced in a dedicated diagnostic `binary_sensor.*_connection`.
 - 🌐 **Works anywhere HA is reachable**: LAN, Nabu Casa Cloud, Cloudflare Tunnel, Tailscale, WireGuard, or any reverse proxy that forwards WebSockets.
 - 🧰 **Extensible actions**: HA services to request DTC scans, force a descriptor re-announce, or ping the app.
-- 🌍 **Multilingual Config Flow**: English, Brazilian and European Portuguese, German, Spanish, French and Italian out of the box, with more languages inheriting from the mobile app.
+- 🌍 **Multilingual Config Flow**: English, Brazilian and European Portuguese, German, European and Latin American Spanish, French and Italian out of the box, with more languages inheriting from the mobile app.
 
 ## Quick Start
 
